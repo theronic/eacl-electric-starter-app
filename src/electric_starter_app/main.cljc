@@ -9,21 +9,29 @@
             #?(:clj [clojure.tools.logging :as log])
             #?(:clj [eacl.core :as eacl])))
 
+#?(:clj (defn now [] (. System (nanoTime))))
+
+#?(:clj (defn format-elapsed [delta]
+          (if delta
+            (str "Elapsed time: " (/ (double delta) 1000000.0) " msecs")
+            nil)))
 
 #?(:clj (defn try-lookup-resources [acl qry]
-          (log/debug try-lookup-resources qry)
-
-          (try
-            (let [{:as   result
-                   :keys [data cursor]} (eacl/lookup-resources acl qry)]
-              ;(log/debug 'try-lookup-resources 'results (count data))
-              result)
-            ; temp. exception.
-            (catch Exception ex
-              (log/error 'try-lookup-resources-ex ex)
-              {:data   []
-               :error  (ex-message ex)
-               :cursor nil}))))
+          (log/debug 'try-lookup-resources qry)
+          (let [start-time (now)]
+            (try
+              (let [{:as   result
+                     :keys [data cursor]} (eacl/lookup-resources acl qry)]
+                (log/debug 'try-lookup-resources 'results (count data))
+                (assoc result
+                  :time (- (now) start-time)))
+              ; temp. exception.
+              (catch Exception ex
+                (log/error 'try-lookup-resources-ex ex)
+                {:data   []
+                 :error  (ex-message ex)
+                 :cursor nil
+                 :time (- (now) start-time)})))))
 
 (e/defn PaginationButtons [!page-number]
   (e/client
@@ -80,6 +88,7 @@
               {:as         result
                error       :error
                next-cursor :cursor
+               time        :time
                paginated   :data} (if account
                                     (e/Offload #(try-lookup-resources acl {:subject       account
                                                                            :permission    :view
@@ -89,6 +98,7 @@
                                     {:data   []
                                      :error  "missing account-id"
                                      :cursor nil})
+
               server-ids (for [result paginated]
                            [:eacl/id (:id result)])
               hydrated       (e/Offload #(d/pull-many db '[:db/id
@@ -97,13 +107,17 @@
                                                       server-ids))
 
               diffed-servers (e/diff-by :id hydrated)
-              total-count    (if account (e/Offload #(eacl/count-resources acl {:subject       account
-                                                                                :permission    :view
-                                                                                :resource/type :server}))
-                                         0)]
+              {:as count-rx
+               total-count :count} (if account (e/Offload #(eacl/count-resources acl {:subject       account
+                                                                                      :permission    :view
+                                                                                      :resource/type :server}))
+                                               0)]
           (e/client
 
             (dom/h1 (dom/text total-count " Account Servers"))
+
+            (dom/text "Page Count: " (e/server (count paginated)))
+            (dom/text (e/server (format-elapsed time)))
 
             (CursorPaginationButtons !cursors next-cursor)
 
@@ -121,7 +135,7 @@
 
           !cursors            (atom (list))                 ; todo initial value.
           cursors             (e/watch !cursors)
-          cursor              (peek cursors)
+          cursor              (peek cursors) ; nil for first page.
 
           ;!page-number (atom 1)
           ;page-number  (e/watch !page-number)
@@ -143,28 +157,49 @@
               {:as         result
                error       :error
                next-cursor :cursor
-               paginated   :data} (if user
-                                    (e/Offload #(try-lookup-resources acl query))
+               paginated   :data
+               time        :time} (if-not user
                                     {:data   []
                                      :error  "missing user-id"
-                                     :cursor nil})
+                                     :cursor nil}
+                                    (e/Offload #(try-lookup-resources acl query)))
               hydrated    (d/pull-many db '[*]
                                        (for [result paginated]
                                          [:eacl/id (:id result)]))
               ;[:eacl/id (:id result)]))
 
-              total-count (if user (e/Offload #(eacl/count-resources acl {:subject       user
-                                                                          :permission    :view
-                                                                          :resource/type :account}))
-                                   0)
+              {:as count-rx
+               total-count :count} (if user (e/Offload #(eacl/count-resources acl {:subject       user
+                                                                                   :permission    :view
+                                                                                   :resource/type :account}))
+                                            0)
+
+              {:as count-rx'
+               total-count' :count} (if user (e/Offload #(eacl/count-resources acl {:subject       user
+                                                                                    :permission    :view
+                                                                                    :cursor cursor
+                                                                                    :resource/type :account}))
+                                             0)
 
               diffed      (e/diff-by :eacl/id hydrated)]
           (e/client
             ;(dom/text "Servers todo fix")
             (dom/h1 (dom/text total-count " User Accounts"))
 
-            ;(dom/text "Cursors:" (pr-str cursors))
+            (dom/h2 (dom/text total-count' " results after cursor"))
+
             (CursorPaginationButtons !cursors next-cursor)
+
+            (dom/p (dom/text "Page Count: " (e/server (count paginated))))
+
+            ;(dom/code (dom/text "Result:" (e/server (pr-str result))))
+
+            (when error
+              (dom/p (dom/text "Error:" (e/server (pr-str error)))))
+
+            (dom/p (dom/text (e/server (format-elapsed time))))
+            (dom/p (dom/text "Cursors: " (e/server (pr-str cursors))))
+
             ;(PaginationButtons !page-number)
 
             (dom/ul
@@ -202,7 +237,8 @@
               {:as         result
                error       :error
                next-cursor :cursor
-               paginated   :data} (if user
+               paginated   :data
+               time        :time} (if user
                                     (e/Offload #(try-lookup-resources acl {:subject       user
                                                                            :permission    :view
                                                                            :resource/type :server
@@ -211,21 +247,25 @@
                                     {:data   []
                                      :error  "missing user-id"
                                      :cursor nil})
-              hydrated       (d/pull-many db '[:db/id ; offload this?
+              hydrated       (d/pull-many db '[:db/id       ; offload this?
                                                :eacl/id
                                                :server/name]
-                                          (for [result paginated]
-                                            [:eacl/id (:id result)]))
+                               (for [result paginated]
+                                 [:eacl/id (:id result)]))
 
-              total-count    (if user (e/Offload #(eacl/count-resources acl {:subject       user
-                                                                             :permission    :view
-                                                                             :resource/type :server}))
-                                      0)
+              {:as rx-count
+               total-count :count} (if user (e/Offload #(eacl/count-resources acl {:subject       user
+                                                                                            :permission    :view
+                                                                                            :resource/type :server}))
+                                                     0)
 
               diffed-servers (e/diff-by :eacl/id hydrated)]
           (e/client
             ;(dom/text "Servers todo fix")
             (dom/h1 (dom/text total-count " User Servers"))
+            (dom/text (e/server (format-elapsed time)))
+
+            (dom/div (dom/text "Cursor: " (pr-str cursor)))
 
             ;(dom/text "Cursors:" (pr-str cursors))
             (CursorPaginationButtons !cursors next-cursor)
@@ -240,6 +280,26 @@
                     (dom/text "Server: " (e/server (pr-str server)))))))))))))
 
 (comment
+
+  (d/q '[:find (count ?server)                              ;pull ?server [*])
+         :in $ ?user
+         :where
+         [?rel :eacl.relationship/subject ?user]
+         [?rel :eacl.relationship/subject-type :user]
+         [?rel :eacl.relationship/relation-name :owner]
+         [?rel :eacl.relationship/resource-type :account]
+         [?rel :eacl.relationship/resource ?account]
+
+         [?rel1 :eacl.relationship/subject ?account]
+         [?rel1 :eacl.relationship/subject-type :account]
+         [?rel1 :eacl.relationship/relation-name :account]
+         [?rel1 :eacl.relationship/resource-type :server]
+         [?rel1 :eacl.relationship/resource ?server]
+
+         [?server :server/name]]
+    (d/db conn)
+    [:eacl/id "68c93efe-0f27-4f55-9225-efc551debab7"])
+
   (try-lookup-resources acl {:subject       (->user [:eacl/id "user-1"])
                              :permission    :view
                              :resource/type :server
@@ -366,22 +426,22 @@
                       (dom/On "click" (fn [_e] (on-change-account obj-id)) nil)
                       (dom/text "Account " (e/server (pr-str account))))))))))))))
 
-(e/defn AccountList [db acl user-id on-change-account]
-  (e/server
-    (let [user            (authz/->user user-id)
-          accounts        (e/Offload #(lookup-accounts-for-user db acl user)) ; (qry-user-ids db) ; or use lookup-users-with-accounts
-          diffed-accounts (e/diff-by :db/id accounts)]
-      (e/client
-        (dom/h2 (dom/text (e/server (count accounts)) " User Accounts:"))
-        (dom/ul
-          (e/server
-            (e/for [account diffed-accounts]
-              (let [obj-id (:eacl/id account)]
-                (e/client
-                  (dom/li
-                    (dom/On "click" (fn [_e] (on-change-account obj-id)) nil)
-                    ; todo link?
-                    (dom/text "Account " (e/server (pr-str account)))))))))))))
+;(e/defn AccountList [db acl user-id on-change-account]
+;  (e/server
+;    (let [user            (authz/->user user-id)
+;          accounts        (e/Offload #(lookup-accounts-for-user db acl user)) ; (qry-user-ids db) ; or use lookup-users-with-accounts
+;          diffed-accounts (e/diff-by :db/id accounts)]
+;      (e/client
+;        (dom/h2 (dom/text (e/server (count accounts)) " User Accounts:"))
+;        (dom/ul
+;          (e/server
+;            (e/for [account diffed-accounts]
+;              (let [obj-id (:eacl/id account)]
+;                (e/client
+;                  (dom/li
+;                    (dom/On "click" (fn [_e] (on-change-account obj-id)) nil)
+;                    ; todo link?
+;                    (dom/text "Account " (e/server (pr-str account)))))))))))))
 
 (comment
   (let [limit     50
@@ -514,7 +574,7 @@
           (binding [dom/node js/document.body]              ; DOM nodes will mount under this one
             (dom/div                                        ; mandatory wrapper div to ensure node ordering - https://github.com/hyperfiddle/electric/issues/74
 
-              (dom/h1 (dom/text "Electric EACL Demo"))
+              (dom/h1 (dom/text "EACL: Electric Clojure Demo"))
               (dom/h2 (dom/text "Total Server Count: " (e/server (count-servers db))))
 
               (dom/div

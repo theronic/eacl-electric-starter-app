@@ -8,6 +8,7 @@
 (declare install-schema+fixtures!)
 
 (comment
+  ; Run this do to seed DB:
   (do
     (require '[electric-starter-app.data.config :as data.config :refer [conn]])
     (install-schema+fixtures! conn)))
@@ -17,14 +18,14 @@
    (Relation :account :owner :user)                         ; Account has an owner (a user)
    (Relation :account :platform :platform)
 
-   (Permission :account :admin {:relation :owner})                      ; Owner of account gets admin on account
+   (Permission :account :admin {:relation :owner})          ; Owner of account gets admin on account
    (Permission :account :admin {:arrow :platform :relation :super_admin})
 
    ; definition account { permission view = owner + platform->super_admin }
    (Permission :account :view {:relation :owner})
    (Permission :account :view {:arrow :platform :relation :super_admin})
 
-   (Relation :vpc :account :account)                         ; vpc, relation account: account.
+   (Relation :vpc :account :account)                        ; vpc, relation account: account.
 
    ; vpc { permission admin = account->admin + shared_admin }
    (Relation :vpc :shared_admin :user)
@@ -33,7 +34,7 @@
    ; vpc { permission admin = owner + account->admin + shared_admin
    (Permission :vpc :admin {:relation :owner})
    (Permission :vpc :admin {:arrow :account :permission :admin})
-   (Permission :vpc :admin {:relation :shared_admin})              ; just admin?
+   (Permission :vpc :admin {:relation :shared_admin})       ; just admin?
 
    ; Teams:
    ; definition team {
@@ -74,7 +75,22 @@
    ; server { permission reboot = account->admin }
    (Permission :server :reboot {:arrow :account :permission :admin})])
 
-  ; Server Shared Admin:
+(def basic-schema
+  [{:db/ident       :server/name
+    :db/doc         "Just to add some real data into the mix."
+    :db/cardinality :db.cardinality/one
+    :db/valueType   :db.type/string
+    :db/index       true}
+
+   {:db/ident       :user/account
+    :db/cardinality :db.cardinality/many
+    :db/valueType   :db.type/ref
+    :db/index       true}
+
+   {:db/ident       :server/account
+    :db/cardinality :db.cardinality/one
+    :db/valueType   :db.type/ref
+    :db/index       true}])
 
 (def entity-fixtures
   [; Schema
@@ -82,62 +98,64 @@
    ;; Entity Fixtures & Relationships:
 
    ; Global Platform for Super Admins:
-   {:db/id     "platform"
-    :db/ident  :test/platform
-    :eacl/id   "platform"}
+   {:db/id    "platform"
+    :db/ident :test/platform
+    :eacl/id  "platform"}
 
    ; Users:
-   {:db/id     "user-1"
-    :db/ident  :test/user1
-    :eacl/id   "user-1"}
+   {:db/id    "user-1"
+    :db/ident :test/user1
+    :eacl/id  "user-1"}
 
 
    ; Super User can do all the things:
-   {:db/id     "super-user"
-    :db/ident  :user/super-user
-    :eacl/id   "super-user"}
+   {:db/id    "super-user"
+    :db/ident :user/super-user
+    :eacl/id  "super-user"}
 
-   {:db/id     "user-2"
-    :db/ident  :test/user2
-    :eacl/id   "user-2"}
+   {:db/id    "user-2"
+    :db/ident :test/user2
+    :eacl/id  "user-2"}
 
    ; Accounts
-   {:db/id     "account-1"
-    :db/ident  :test/account1
-    :eacl/id   "account-1"}
+   {:db/id    "account-1"
+    :db/ident :test/account1
+    :eacl/id  "account-1"}
 
-   {:db/id     "account-2"
-    :db/ident  :test/account2
-    :eacl/id   "account-2"}
+   {:db/id    "account-2"
+    :db/ident :test/account2
+    :eacl/id  "account-2"}
 
    ; VPC
-   {:db/id     "vpc-1"
-    :db/ident  :test/vpc
-    :eacl/id   "vpc-1"}
+   {:db/id    "vpc-1"
+    :db/ident :test/vpc
+    :eacl/id  "vpc-1"}
 
-   {:db/id     "vpc-2"
-    :db/ident  :test/vpc2
-    :eacl/id   "vpc-2"}
+   {:db/id    "vpc-2"
+    :db/ident :test/vpc2
+    :eacl/id  "vpc-2"}
 
    ; Team
-   {:db/id     "team-1"
-    :db/ident  :test/team
-    :eacl/id   "team-1"}
+   {:db/id    "team-1"
+    :db/ident :test/team
+    :eacl/id  "team-1"}
 
    ; Teams belongs to accounts
 
-   {:db/id     "team-2"
-    :db/ident  :test/team2
-    :eacl/id   "team-2"}
+   {:db/id    "team-2"
+    :db/ident :test/team2
+    :eacl/id  "team-2"}
 
    ;; Servers:
-   {:db/id     "server-1"
-    :db/ident  :test/server1
-    :eacl/id   "server-1"}
+   {:db/id       "server-1"
+    :db/ident    :test/server1
+    :server/name "Server 1 Test Fixture"
+    :eacl/id     "server-1"}
 
-   {:db/id     "server-2"
-    :db/ident  :test/server2
-    :eacl/id   "server-2"}])
+   {:db/id       "server-2"
+    :db/ident    :test/server2
+    :server/name "Server 2 Test Fixture"
+    :eacl/id     "server-2"}])
 
 (def relationship-fixtures
   [(Relationship (->user "user-1") :member (->team "team-1")) ; User 1 is on Team 1
@@ -163,9 +181,9 @@
 
 (defn ids->tempid-map [uuid-coll]
   (->> uuid-coll
-       (reduce (fn [acc uuid]
-                 (assoc acc uuid (d/tempid :db.part/user)))
-               {})))
+    (reduce (fn [acc uuid]
+              (assoc acc uuid (d/tempid :db.part/user)))
+      {})))
 
 (defn make-account-user-txes [account-tempid n]
   (let [user-uuids        (repeatedly n d/squuid)
@@ -191,8 +209,8 @@
 
 (defn make-account-txes [{:keys [num-users-per-account num-servers-per-account]} account-uuid]
   (let [account-tempid (d/tempid :db.part/user)
-        account-txes   [{:db/id     account-tempid
-                         :eacl/id   (str account-uuid)}
+        account-txes   [{:db/id   account-tempid
+                         :eacl/id (str account-uuid)}
                         (impl/Relationship (->platform [:eacl/id "platform"]) :platform (->account account-tempid))]
         user-txes      (make-account-user-txes account-tempid num-users-per-account)
         server-txes    (make-account-server-txes account-tempid num-servers-per-account)]
@@ -208,7 +226,7 @@
          [?server :server/account ?account]
          [?user :user/account ?account]
          [?user :eacl/id ?user-id]]
-       db server-id))
+    db server-id))
 
 ;(defn tx-seeds
 ;  "Generate test data with specified number of users, accounts, and servers"
@@ -237,7 +255,7 @@
         (prn 'transacting n 'of num-accounts)
         (let [txes (make-account-txes {:num-users-per-account   (+ min-users-per-account (rand-int (- max-users-per-account min-users-per-account)))
                                        :num-servers-per-account (+ min-servers-per-account (rand-int (- max-servers-per-account min-servers-per-account)))}
-                                      account-uuid)]
+                     account-uuid)]
           (d/transact conn txes))))))
 
 
@@ -253,25 +271,10 @@
 (defn install-schema+fixtures! [conn]
   ; run (dev/-main) first.
 
+  @(d/transact conn basic-schema)
   @(d/transact conn schema/v6-schema)
+  ;@(d/transact conn schema/v7-schema)
   @(d/transact conn acl-fixtures)
-
-  ; Add some application-specific attributes for display:
-  (tx! conn [{:db/ident       :server/name
-              :db/doc         "Just to add some real data into the mix."
-              :db/cardinality :db.cardinality/one
-              :db/valueType   :db.type/string
-              :db/index       true}
-
-             {:db/ident       :user/account
-              :db/cardinality :db.cardinality/many
-              :db/valueType   :db.type/ref
-              :db/index       true}
-
-             {:db/ident       :server/account
-              :db/cardinality :db.cardinality/one
-              :db/valueType   :db.type/ref
-              :db/index       true}])
 
   (doall
     (map deref (tx-commit-seeds-doseq! conn {:num-accounts            300 ; more than 750 fries in-mem Datomic
