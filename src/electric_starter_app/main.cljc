@@ -13,12 +13,6 @@
             #?(:clj [electric-starter-app.data.count :as counting])
             #?(:clj [eacl.core :as eacl])))
 
-(comment
-  (def db (d/db conn))
-  (seq (d/datoms db
-         :aevt :eacl.v7.relationship/subject-type+relation+resource-type+resource
-         [:user])))
-
 #?(:clj (defn now [] (. System (nanoTime))))
 
 #?(:clj (defn format-elapsed [delta]
@@ -45,51 +39,11 @@
 
 (comment
   (eacl/lookup-resources acl
-    {:subject (->user "6901ced7-ec25-4983-ab53-a6f2974ddc4c")
-     :permission :view
+    {:subject       (->user "user-1")
+     :permission    :view
      :resource/type :server
-     :cursor nil
-     :limit 50})
-
-  (require '[eacl.datomic.impl.indexed :as impl])
-
-  (seq (d/datoms (d/db conn) :avet :eacl.v7.relationship/subject-type+relation+resource-type+resource))
-
-  (seq (d/datoms (d/db conn) :avet :eacl.v7.relationship/resource-type+relation+subject-type+subject))
-
-  (seq (d/seek-datoms (d/db conn) :avet :eacl.v7.relationship/resource-type+relation+subject-type+subject))
-
-  (d/touch (d/entity (d/db conn) 17592186045420))
-
-  (take 10 (d/q '[:find (pull ?server [*])
-                  :where
-                  [?server :server/account ?account]]
-             (d/db conn)))
-
-  (require '[eacl.datomic.core])
-  (require '[eacl.datomic.impl])
-
-  (into [{:db/id          "test"
-          :server/account "test"
-          :server/name    (str "Servers " "test") ; only to police permission checks.
-          :eacl/id        (str "test")}]
-    (eacl.datomic.impl/Relationship (d/db conn) (->account "test") :account (->server "test")))
-
-  (impl/lookup-resources (d/db conn)
-    {:subject (->user :user/super-user)
-     :permission :view
-     :resource/type :server
-     :cursor nil
-     :limit 50})
-
-  ; suspect we are storing wrong values on account
-
-  (eacl/lookup-resources acl
-    {:subject (->user "6901ced7-ec25-4983-ab53-a6f2974ddc4c")
-     :permission :view
-     :resource/type :server
-     :cursor nil
-     :limit 50}))
+     :cursor        nil
+     :limit         50}))
 
 (e/defn PaginationButtons [!page-number]
   (e/client
@@ -390,14 +344,6 @@
                              ; :id 17592186045463}} ;cursor
                              :limit         5}))            ;limit}))
 
-;#?(:clj
-;   (defn qry-user-ids [db]
-;     (d/q '[:find [?obj-id ...]
-;            :where
-;            [?user :eacl/type :user]
-;            [?user :eacl/id ?obj-id]]
-;          db)))
-
 #?(:clj (defn spice-object->entity [db {:as obj :keys [type id]}]
           (if-let [eid (d/entid db id)]                     ; we get back DB ID now. [:eacl/id id])]
             (d/entity db eid)
@@ -409,76 +355,16 @@
   (spice-object->entity (d/db conn) {:id 123}))
 
 #?(:clj
-   (defn find-relation-eid
-     "this is here to handle v6 -> v7 changes."
-     [db resource-type relation-name subject-type]
-     (d/q '[:find ?relation
-            :in $ ?resource-type ?relation-name ?subject-type
-            :where
-            [?rel :eacl.relation/resource-type ?resource-type]
-            [?rel :eacl.relation/relation-name ?relation-name]
-            [?rel :eacl.relation/subject-type ?subject-type]]
-       db resource-type relation-name subject-type)))
-
-#?(:clj
-   (defn v6-lookup-users-with-accounts [db acl]
+   (defn lookup-users-with-accounts [db acl]
      ; note: this enumerates everything.
-     (try
-       ; some EACL internals here which I don't like:
-       (->> (eacl/read-relationships acl {:subject/type      :user
-                                          ;:resource/relation :owner
-                                          :resource/type     :account})
-         (map (comp :id :subject))
-         (map (fn [obj-id] [:eacl/id obj-id]))
-         (d/pull-many db '[*])))))
-
-;#?(:clj
-;   (defn v7-lookup-users-with-accounts [db acl]
-;     ; note: this enumerates everything.
-;     (try
-;       ; some EACL internals here which I don't like:
-;       (let [relation-eid (d/q
-;                            '[:find ?relation
-;                              :in $ ?resource-type
-;                              :where
-;                              [?rel :eacl.relation/resource-type ?resource-type]
-;                              [?rel :eacl.relation/relation-name ?relation-name]
-;                              [?rel :eacl.relation/subject-type ?subject-type]]
-;                            db :account :owner :user)]
-;         (->> (d/index-range db :eacl.v7.relationship/relation+resource
-;                [relation-eid]
-;                nil)
-;           (take-while (fn [{v :v}]
-;                         (= relation-eid (first v))))
-;           ; todo try take-while
-;           (map :e)
-;           (d/pull-many db '[:eacl/id])))
-;       ;(d/q '[:find [(pull ?subject [*]) ...]               ; temp hack
-;       ;       :in $ ?subject-type                           ;?subject-type
-;       ;       :where
-;       ;       [?subject :eacl.v7.relationship/subject-type+relation+resource-type+resource ?subject-tuple]
-;       ;       [(tuple ?subject-type _?relation _?resource-type _?resource) ?subject-tuple]]
-;       ;  db :user)
-;       ;(->> (eacl/read-relationships acl {:subject/type  :user
-;       ;                                   :resource/type :account})
-;       ;  (map (comp :id :subject))
-;       ;  (map (fn [obj-id] [:eacl/id obj-id]))
-;       ;  (d/pull-many db '[*]))
-;       ;(map (partial spice-object->entity db))
-;       ;(remove nil?)                                   ; should not need this
-;       ;(map d/touch))
-;       (catch Exception ex
-;         (log/error "Exception " ex)
-;         []))))
+     (->> (eacl/read-relationships acl {:subject/type  :user
+                                        :resource/type :account})
+       (map (comp :id :subject))
+       (map (fn [obj-id] [:eacl/id obj-id]))
+       (d/pull-many db '[*]))))
 
 (comment
-  (eacl/read-relationships acl {:subject/type      :user
-                                ;:resource/relation :owner
-                                :resource/type     :account})
-
-  (v6-lookup-users-with-accounts (d/db conn) acl)
-  (d/entid (d/db conn) [:eacl/id "user-1"])
-  (count (take 30 (v6-lookup-users-with-accounts (d/db conn) acl))))
+  (lookup-users-with-accounts (d/db conn) acl))
 
 #?(:clj
    (defn lookup-users-for-account [db acl account]
@@ -511,8 +397,6 @@
      (d/q '[:find [(pull ?account [*]) ...]
             :where
             [?server :server/account ?account]]
-       ;[?account :eacl/type :account]
-       ;[?account :eacl/id]]
        db)))
 
 (e/defn PaginatedList [{:keys [total page-size limit offset]} coll diff-fn RenderItem]
@@ -580,7 +464,7 @@
   (let [limit     50
         offset    150
         db        (d/db conn)
-        users     (v6-lookup-users-with-accounts db acl)       ; (qry-user-ids db) ; or use lookup-users-with-accounts
+        users     (lookup-users-with-accounts db acl)       ; (qry-user-ids db) ; or use lookup-users-with-accounts
         sorted    (->> users (sort-by :db/id))
         paginated (->> sorted (drop offset) (take limit))]
     ;diffed-page (e/diff-by :db/id paginated)]
@@ -597,7 +481,7 @@
         (let [offset      (* page-size (dec page-number))
               limit       page-size
 
-              users       (e/Offload #(v6-lookup-users-with-accounts db acl))
+              users       (e/Offload #(lookup-users-with-accounts db acl))
               sorted      (->> users (sort-by :db/id))
               paginated   (->> sorted (drop offset) (take limit))
               diffed-page (e/diff-by :db/id paginated)]     ; should be :db/id
@@ -664,9 +548,6 @@
       (dom/div
         (dom/h1 (dom/text "Viewing as " user-id))))))
 
-(comment
-  (impl/count-subjects (d/db conn)))
-
 (e/defn LookupSubjects [db acl subject-type permission resource !subject]
   (e/client
     (let [selected-subject (e/watch !subject)]
@@ -702,20 +583,6 @@
                  :where
                  [?server :server/name]]
             db)))
-
-;#?(:clj (defn do-count-thing [db user-eid]
-;          (try
-;            (let [rx (counting/count-thing db user-eid)]
-;              (prn 'rx rx)
-;              rx)
-;            (catch Exception ex
-;              (prn 'ex ex)
-;              -1))))
-
-;#?(:clj (defn slow-count-seed []
-;
-;          (m/sp (m/sleep 500)
-;            v)))
 
 (e/defn Main [ring-request]
   (e/server

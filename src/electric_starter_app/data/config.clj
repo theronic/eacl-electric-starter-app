@@ -32,5 +32,5 @@
   datomic-uri
   (d/q '[:find (count ?server) .
          :where
-         [?server :eacl/type :server]]
-       (d/db conn)))
+         [?server :server/name]]
+    (d/db conn)))
