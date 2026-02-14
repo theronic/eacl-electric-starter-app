@@ -1,4 +1,4 @@
-{:deps    {com.hyperfiddle/electric       {:mvn/version "v3-alpha-SNAPSHOT"}
+{:deps    {com.hyperfiddle/electric       {:mvn/version "v3-alpha-e417d318"}
            org.clojure/clojure            {:mvn/version "1.12.0"}
            org.clojure/clojurescript      {:mvn/version "1.11.121"}
            ring/ring                      {:mvn/version "1.11.0"} ; to serve the app
@@ -11,9 +11,9 @@
            com.datomic/peer               {:mvn/version "1.0.6733"}
 
            ;; Authorization:
-           cloudafrica/eacl               {;:local/root "/Users/petrus/code/eacl"
-                                           :git/url "git@github.com:theronic/eacl.git"
-                                           :git/sha "5ee1bb8153b02da2bd58a951845e401a7370653d"}}
+           cloudafrica/eacl               {:local/root "/Users/petrus/code/eacl-cursor-tree"}}
+                                           ;:git/url "git@github.com:theronic/eacl.git"
+                                           ;:git/sha "5ee1bb8153b02da2bd58a951845e401a7370653d"}}
  :paths   ["src" "resources"]
  :aliases {:dev  {:extra-paths ["src-dev"] :extra-deps {thheller/shadow-cljs {:mvn/version "2.26.2"}}}
            :prod {:extra-paths ["src-prod"]}

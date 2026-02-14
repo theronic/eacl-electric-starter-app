@@ -6,6 +6,13 @@
     [mount.core :as mount :refer [defstate]]))
 
 (def datomic-uri "datomic:mem://electric-eacl")
+;(def datomic-uri "datomic:dev://localhost:4380/electric-eacl-benchmark")
+;(def datomic-uri "datomic:dev://localhost:4380/electric-eacl-benchmark")
+
+(comment
+  (d/delete-database datomic-uri)
+  (mount/stop #'conn)
+  (mount/start #'conn))
 
 ; For benchmarks:
 ;(def datomic-uri "datomic:dev://localhost:4597/electric-eacl")
