@@ -13,6 +13,11 @@
             #?(:clj [electric-starter-app.data.count :as counting])
             #?(:clj [eacl.core :as eacl])))
 
+(defn truncate-cursor [cursor-str max-len]
+  (if (and (string? cursor-str) (> (count cursor-str) max-len))
+    (str (subs cursor-str 0 max-len) "...")
+    (str cursor-str)))
+
 #?(:clj (defn now [] (. System (nanoTime))))
 
 #?(:clj (defn format-elapsed [delta]
@@ -217,7 +222,7 @@
               (dom/p (dom/text "Error:" (e/server (pr-str error)))))
 
             (dom/p (dom/text (e/server (format-elapsed time))))
-            (dom/p (dom/text "Cursors: " (e/server (pr-str cursors))))
+            (dom/p (dom/text "Cursor: " (truncate-cursor (pr-str cursor) 40)))
 
             ;(PaginationButtons !page-number)
 
@@ -300,7 +305,7 @@
               ;(dom/small (dom/text " (" (e/server (format-elapsed (:time (meta rx-count)))) ")")))
             (dom/text (e/server (format-elapsed time)))
 
-            (dom/div (dom/text "Cursor: " (pr-str cursor)))
+            (dom/div (dom/text "Cursor: " (truncate-cursor (pr-str cursor) 40)))
 
             ;(dom/text "Cursors:" (pr-str cursors))
             (CursorPaginationButtons !cursors next-cursor)
@@ -612,9 +617,11 @@
 
               (dom/div
                 (dom/props {:style {:display               "grid"
-                                    :grid-template-columns "1fr 1fr 1fr 1fr 1fr"}})
+                                    :grid-template-columns "1fr 1fr 1fr 1fr 1fr"
+                                    :overflow              "hidden"}})
 
                 (dom/div
+                  (dom/props {:style {:min-width 0 :overflow "hidden"}})
                   (dom/p (dom/text "Selected user: " signed-in-user-id))
                   (dom/button
                     (dom/On "click" #(reset! !signed-in-user-id "super-user") nil)
@@ -622,19 +629,23 @@
                   (UserList db acl !signed-in-user-id))
 
                 (dom/div
+                  (dom/props {:style {:min-width 0 :overflow "hidden"}})
                   (UserAccountList db acl signed-in-user-id !account-id))
 
                 (dom/div
+                  (dom/props {:style {:min-width 0 :overflow "hidden"}})
                   (dom/p (dom/text "Selected Server: " selected-server-id))
                   (when true                                ; false
                     (UserServerList db acl signed-in-user-id !selected-server-id)))
 
                 (dom/div
+                  (dom/props {:style {:min-width 0 :overflow "hidden"}})
                   (dom/p (dom/text "Selected Account: " account-id))
                   (when true                                ; false ; true                                ; false
                     (AccountServerList db acl account-id !selected-server-id)))
 
                 (dom/div
+                  (dom/props {:style {:min-width 0 :overflow "hidden"}})
                   (dom/text "Selected Server")
                   (when selected-server-id
                     (LookupSubjects db acl :user :view
