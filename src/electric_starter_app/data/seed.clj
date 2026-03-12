@@ -214,13 +214,13 @@
       @(d/transact conn (apply concat sa-txes)))
 
     ;; Give user-1 ownership of the first 2 accounts (deterministic test fixtures)
-    (let [db (d/db conn)
-          first-accounts (->> (d/q '[:find [?aid ...]
-                                     :where [?a :eacl/id ?aid]]
-                                db)
+    ;; Query actual accounts via platform→account relationships, not just any eacl/id
+    (let [account-ids (->> (eacl/read-relationships acl {:subject/type  :platform
+                                                          :resource/type :account})
+                           (map (comp :id :resource))
                            sort
                            (take 2))]
-      (doseq [aid first-accounts]
+      (doseq [aid account-ids]
         @(d/transact conn [(impl/Relationship (->user :test/user1) :owner (->account [:eacl/id aid]))])))
 
     (prn 'seeding-complete)))

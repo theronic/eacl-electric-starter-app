@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Datastar Attribute Test</title>
+  <script type="module"
+    src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.0-RC.7/bundles/datastar.js">
+  </script>
+</head>
+<body>
+  <h1>Datastar Attribute Test</h1>
+
+  <div data-signals="{count: 0, name: 'hello'}">
+
+    <p>Count: <span data-text="$count"></span></p>
+    <p>Name: <span data-text="$name"></span></p>
+
+    <button data-on:click="$count = $count + 1">Increment</button>
+    <button data-on:click="$name = 'world'">Set name to world</button>
+    <button data-on:click="$count = 0; $name = 'reset'">Reset both</button>
+
+    <!-- Test SSE fetch -->
+    <button data-on:click="@get('/sse/users')">Fetch Users (SSE)</button>
+
+    <div id="panel-users" data-on:load="@get('/sse/users')">
+      <p>Not loaded yet</p>
+    </div>
+  </div>
+</body>
+</html>

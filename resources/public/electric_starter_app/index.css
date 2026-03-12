@@ -7,4 +7,61 @@
 body {
     font-family: 'Open Sans', Arial, Verdana, sans-serif;
     background-color: rgb(248 250 252);
+    margin: 8px;
+}
+
+h2 {
+    font-size: 0.9rem;
+    margin: 4px 0;
+}
+
+h3 {
+    font-size: 0.8rem;
+    margin: 2px 0;
+    color: #666;
+}
+
+ul {
+    list-style: none;
+    padding: 0;
+    margin: 4px 0;
+}
+
+li {
+    padding: 2px 6px;
+    cursor: pointer;
+    font-size: 0.75rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+li:hover {
+    background-color: #e0e0e0;
+}
+
+.selected {
+    background-color: yellow;
+}
+
+button {
+    font-size: 0.7rem;
+    padding: 2px 6px;
+    margin: 1px;
+    cursor: pointer;
+}
+
+button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.pagination {
+    margin: 4px 0;
+}
+
+p {
+    font-size: 0.75rem;
+    margin: 2px 0;
+    color: #888;
 }

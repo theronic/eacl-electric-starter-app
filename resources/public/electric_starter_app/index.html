@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>EACL: Datastar Demo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/index.css" type="text/css"/>
+  <script type="module"
+    src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.0-RC.7/bundles/datastar.js">
+  </script>
+</head>
+<body>
+  <h1>EACL: Datastar Demo</h1>
+
+  <div data-signals="{userId: 'user-1', accountId: '', serverId: '',
+                      _userAccountsPrev: [], _userServersPrev: [], _accountServersPrev: []}"
+       style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr 1fr; gap: 4px; overflow: hidden;">
+
+    <div id="panel-users" style="min-width:0; overflow:hidden"
+         data-init="@get('/sse/users')">
+      <p>Loading users...</p>
+    </div>
+
+    <div id="panel-user-accounts" style="min-width:0; overflow:hidden"
+         data-init="@get('/sse/user-accounts')">
+      <p>Loading accounts...</p>
+    </div>
+
+    <div id="panel-user-servers" style="min-width:0; overflow:hidden"
+         data-init="@get('/sse/user-servers')">
+      <p>Loading servers...</p>
+    </div>
+
+    <div id="panel-account-servers" style="min-width:0; overflow:hidden"
+         data-init="@get('/sse/account-servers')">
+      <p>Select an account...</p>
+    </div>
+
+    <div id="panel-server-subjects" style="min-width:0; overflow:hidden"
+         data-init="@get('/sse/server-subjects')">
+      <p>Select a server...</p>
+    </div>
+  </div>
+</body>
+</html>
