@@ -1,45 +1,89 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8"/>
-  <title>EACL: Datastar Demo</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EACL Explorer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <link rel="stylesheet" href="/index.css" type="text/css"/>
   <script type="module"
-    src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.0-RC.7/bundles/datastar.js">
-  </script>
+          src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.0-RC.8/bundles/datastar.js"></script>
+  <script src="/graph.js" defer></script>
 </head>
 <body>
-  <h1>EACL: Datastar Demo</h1>
+  <script>
+    window.__eaclExplorerState = (() => {
+      const read = (key, fallback) => {
+        try {
+          return window.sessionStorage.getItem(key) || fallback;
+        } catch (_error) {
+          return fallback;
+        }
+      };
+      const write = (key, value) => {
+        try {
+          window.sessionStorage.setItem(key, value);
+        } catch (_error) {
+        }
+      };
+      const nextViewId = () => ((window.crypto && window.crypto.randomUUID)
+        ? window.crypto.randomUUID()
+        : ('view-' + Date.now().toString(36) + '-' + Math.random().toString(16).slice(2)));
+      const viewId = read('eacl-explorer-view-id', nextViewId());
+      const subjectId = read('eacl-explorer-subject-id', 'user-1');
+      const permission = read('eacl-explorer-permission', 'view');
+      write('eacl-explorer-view-id', viewId);
+      write('eacl-explorer-subject-id', subjectId);
+      write('eacl-explorer-permission', permission);
+      window.setInterval(() => {
+        window.fetch('/view-heartbeat?viewId=' + encodeURIComponent(viewId), {
+          method: 'POST',
+          keepalive: true
+        }).catch(() => {});
+      }, 5000);
+      return {viewId, subjectId, permission};
+    })();
+  </script>
+  <div class="app-shell"
+       data-signals="{viewId: window.__eaclExplorerState.viewId, subjectId: window.__eaclExplorerState.subjectId, permission: window.__eaclExplorerState.permission, selectedResourceType: null, selectedResourceId: null, userPage: 0, expandedKeys: [], expandedSectionKeys: [], nestedPrev: {}, accountPrev: [], teamPrev: [], vpcPrev: [], serverPrev: [], accountExpanded: false, teamExpanded: false, vpcExpanded: false, serverExpanded: false, countAccount: null, countTeam: null, countVpc: null, countServer: null, countAccountTime: null, countTeamTime: null, countVpcTime: null, countServerTime: null, countAccountStatus: 'pending', countTeamStatus: 'pending', countVpcStatus: 'pending', countServerStatus: 'pending', countAccountVersion: 0, countTeamVersion: 0, countVpcVersion: 0, countServerVersion: 0, countAccountAppliedVersion: null, countTeamAppliedVersion: null, countVpcAppliedVersion: null, countServerAppliedVersion: null, showGraph: false}">
+    <div id="view-stream-host" style="display:none" data-init="@get('/sse/view-stream')" data-on:online__window="@get('/sse/view-stream')"></div>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">EACL v7 + Datastar</p>
+        <h1 class="app-title">EACL Explorer</h1>
+        <p class="app-subtitle">Server-rendered EACL browsing with opaque cursors and lazy top-level counts.</p>
+      </div>
+      <div class="app-header__actions">
+        <div id="server-stat" class="stat-host"
+             data-init="@get('/sse/server-stat')"
+             data-on:online__window="@get('/sse/server-stat')">
+          <div class="stat-pill"><span class="stat-pill__label">loading</span><strong>Loading servers</strong></div>
+        </div>
+        <button class="graph-toggle"
+                data-on:click="$showGraph=!$showGraph; if($showGraph){ @get('/sse/schema-graph') }">
+          <span data-text="$showGraph ? 'Hide Schema' : 'Show Schema'">Show Schema</span>
+        </button>
+      </div>
+    </header>
 
-  <div data-signals="{userId: 'user-1', accountId: '', serverId: '',
-                      _userAccountsPrev: [], _userServersPrev: [], _accountServersPrev: []}"
-       style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr 1fr; gap: 4px; overflow: hidden;">
+    <section id="schema-graph-shell" class="schema-shell hidden" data-class:hidden="!$showGraph"></section>
 
-    <div id="panel-users" style="min-width:0; overflow:hidden"
-         data-init="@get('/sse/users')">
-      <p>Loading users...</p>
-    </div>
-
-    <div id="panel-user-accounts" style="min-width:0; overflow:hidden"
-         data-init="@get('/sse/user-accounts')">
-      <p>Loading accounts...</p>
-    </div>
-
-    <div id="panel-user-servers" style="min-width:0; overflow:hidden"
-         data-init="@get('/sse/user-servers')">
-      <p>Loading servers...</p>
-    </div>
-
-    <div id="panel-account-servers" style="min-width:0; overflow:hidden"
-         data-init="@get('/sse/account-servers')">
-      <p>Select an account...</p>
-    </div>
-
-    <div id="panel-server-subjects" style="min-width:0; overflow:hidden"
-         data-init="@get('/sse/server-subjects')">
-      <p>Select a server...</p>
-    </div>
+    <main class="panel-grid">
+      <section id="subject-panel" class="panel-host"
+               data-init="@get('/sse/subject-panel')"
+               data-on:online__window="@get('/sse/subject-panel')">
+        <div class="panel-card"><p class="empty-state">Loading subjects...</p></div>
+      </section>
+      <section id="resource-panel" class="panel-host"
+               data-init="@get('/sse/resource-panel')"
+               data-on:online__window="@get('/sse/resource-panel')">
+        <div class="panel-card"><p class="empty-state">Loading resources...</p></div>
+      </section>
+      <section id="detail-panel" class="panel-host"
+               data-init="@get('/sse/detail')"
+               data-on:online__window="@get('/sse/detail')">
+        <div class="panel-card"><p class="empty-state">Loading detail...</p></div>
+      </section>
+    </main>
   </div>
 </body>
 </html>

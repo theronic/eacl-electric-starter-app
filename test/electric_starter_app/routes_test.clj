@@ -1,67 +1,84 @@
 (ns electric-starter-app.routes-test
-  (:require [clojure.test :refer [deftest testing is use-fixtures]]
+  (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [clojure.data.json :as json]
-            [mount.core :as mount]
-            [electric-starter-app.data.config :as data.config]
-            [electric-starter-app.data.seed :as seed]
-            [electric-starter-app.eacl :as authz]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [electric-starter-app.routes :as routes]
-            [datomic.api :as d])
-  (:import [java.util Base64]))
+            [electric-starter-app.view-state :as view-state]))
 
-;; --- Cursor round-trip (views encode -> routes decode) ---
+(use-fixtures :each
+  (fn [test-fn]
+    (view-state/reset-views!)
+    (test-fn)
+    (view-state/reset-views!)))
 
-(defn- encode-cursor [cursor]
-  (when cursor
-    (.encodeToString (Base64/getUrlEncoder) (.getBytes (pr-str cursor) "UTF-8"))))
+(deftest parse-signals-reads-datastar-json
+  (let [request {:query-params {"datastar" (json/write-str {:viewId "view-1"
+                                                            :subjectId "user-1"
+                                                            :permission "view"
+                                                            :serverPrev ["cursor-1"]})}}
+        signals (routes/parse-signals request)]
+    (is (= "view-1" (:viewId signals)))
+    (is (= "user-1" (:subjectId signals)))
+    (is (= "view" (:permission signals)))
+    (is (= ["cursor-1"] (:serverPrev signals)))))
 
-(defn- decode-cursor [s]
-  (when (and s (seq s))
-    (clojure.edn/read-string (String. (.decode (Base64/getUrlDecoder) ^String s) "UTF-8"))))
+(deftest parse-signals-returns-empty-map-when-missing
+  (is (= {} (routes/parse-signals {:query-params {}}))))
 
-(deftest cursor-encode-decode-roundtrip
-  (testing "Single cursor round-trip"
-    (let [cursor {:path-index 0 :resource-id 17592186045463}
-          encoded (encode-cursor cursor)
-          decoded (decode-cursor encoded)]
-      (is (= cursor decoded)))))
-
-(deftest cursor-nil-handling
-  (is (nil? (encode-cursor nil)))
-  (is (nil? (decode-cursor nil)))
-  (is (nil? (decode-cursor ""))))
-
-;; --- Signal parsing ---
-
-(deftest signal-parsing
-  (testing "Datastar sends signals as JSON in datastar query param"
-    (let [signals-json (json/write-str {:userId "user-1" :accountId "" :serverId ""})
-          request {:params {"datastar" signals-json}}
-          parsed (#'routes/parse-signals request)]
-      (is (= "user-1" (:userId parsed)))
-      (is (= "" (:accountId parsed)))
-      (is (= "" (:serverId parsed)))))
-
-  (testing "Missing datastar param returns nil"
-    (is (nil? (#'routes/parse-signals {:params {}})))))
-
-;; --- Route dispatch ---
-
-(deftest handler-routes-to-index
-  (let [response (routes/handler {:uri "/" :params {}})]
+(deftest handler-serves-index-shell-with-user-one-default-and-view-stream
+  (let [response (routes/handler {:uri "/" :params {}})
+        body     (slurp (:body response))]
     (is (= 200 (:status response)))
-    (is (str/includes? (get-in response [:headers "Content-Type"]) "text/html"))))
+    (is (str/includes? (get-in response [:headers "Content-Type"]) "text/html"))
+    (is (str/includes? body "eacl-explorer-view-id"))
+    (is (str/includes? body "subjectId: window.__eaclExplorerState.subjectId"))
+    (is (str/includes? body "@get('/sse/server-stat')"))
+    (is (str/includes? body "@get('/sse/subject-panel')"))
+    (is (str/includes? body "@get('/sse/resource-panel')"))
+    (is (str/includes? body "@get('/sse/detail')"))
+    (is (str/includes? body "@get('/sse/view-stream')"))
+    (is (str/includes? body "/view-heartbeat?viewId="))
+    (is (str/includes? body "EACL Explorer"))))
 
-(deftest handler-routes-sse-endpoints
-  (testing "All 5 SSE endpoints are routed (they'll return SSE responses)"
-    (doseq [uri ["/sse/users" "/sse/user-accounts" "/sse/user-servers"
-                 "/sse/account-servers" "/sse/server-subjects"]]
-      ;; The SSE handlers need a real Ring request with async support,
-      ;; so we just verify no exception is thrown for non-SSE requests.
-      ;; A full integration test would use an HTTP client.
-      (is (try
-            (routes/handler {:uri uri :params {"datastar" "{\"userId\":\"user-1\",\"accountId\":\"\",\"serverId\":\"\"}"}})
-            true
-            (catch Exception _ true))
-          (str "Route exists for " uri)))))
+(deftest handler-recognises-all-sse-routes
+  (doseq [uri ["/sse/subject-panel"
+               "/sse/context"
+               "/sse/select-context"
+               "/sse/view-stream"
+               "/view-heartbeat"
+               "/sse/server-stat"
+               "/sse/resource-panel"
+               "/sse/resource-group"
+               "/sse/resource-node"
+               "/sse/resource-section"
+               "/sse/resource-count"
+               "/sse/select-resource"
+               "/sse/detail"
+               "/sse/schema-graph"]]
+    (is (try
+          (routes/handler {:uri uri
+                           :request-method :get
+                           :query-params {"datastar" "{\"viewId\":\"view-1\",\"subjectId\":\"user-1\",\"permission\":\"view\"}"}
+                           :params {"datastar" "{\"viewId\":\"view-1\",\"subjectId\":\"user-1\",\"permission\":\"view\"}"
+                                    "type" "server"
+                                    "id" "server-0001-0001"
+                                    "depth" "1"
+                                    "parentType" "account"
+                                    "parentId" "account-0001"
+                                    "resourceType" "server"}})
+          true
+          (catch Exception _ true))
+      (str "Route exists for " uri))))
+
+(deftest ensure-stream-view-only-adopts-request-context-for-new-views
+  (routes/ensure-stream-view! {:viewId "view-1"
+                               :subjectId "user-1"
+                               :permission "view"})
+  (is (= {:subject-id "user-1" :permission :view}
+         (view-state/current-context "view-1")))
+  (view-state/sync-context! "view-1" "super-user" :admin)
+  (routes/ensure-stream-view! {:viewId "view-1"
+                               :subjectId "user-1"
+                               :permission "view"})
+  (is (= {:subject-id "super-user" :permission :admin}
+         (view-state/current-context "view-1"))))

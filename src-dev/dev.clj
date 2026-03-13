@@ -1,14 +1,25 @@
 (ns dev
-  (:require [electric-starter-app.server :as server]))
+  (:require [electric-starter-app.server :as server]
+            [electric-starter-app.view-state :as view-state]
+            [mount.core :as mount]))
 
 (defonce !server (atom nil))
 
-(comment (-main))
+(defn stop-backend!
+  []
+  (server/stop-seeding!)
+  (view-state/reset-views!)
+  (when-let [running @!server]
+    (.stop running)
+    (reset! !server nil))
+  (mount/stop))
 
-(defn -main [& args]
-  (reset! !server (server/-main)))
+(defn restart-backend!
+  ([] (restart-backend! {}))
+  ([opts]
+   (stop-backend!)
+   (reset! !server (server/-main opts))))
 
-(defn stop! []
-  (when-let [s @!server]
-    (.stop s)
-    (reset! !server nil)))
+(defn -main
+  [& _args]
+  (restart-backend! {}))

@@ -1,240 +1,401 @@
 (ns electric-starter-app.routes
-  (:require [ring.util.response :as response]
+  (:require [clojure.data.json :as json]
             [clojure.tools.logging :as log]
-            [clojure.data.json :as json]
-            [starfederation.datastar.clojure.api :as d*]
-            [starfederation.datastar.clojure.adapter.ring :as ring-gen]
-            [electric-starter-app.views :as views]
+            [datomic.api :as d]
             [electric-starter-app.data.config :refer [conn]]
-            [electric-starter-app.eacl :refer [acl ->user ->account ->server]]
-            [eacl.core :as eacl]
-            [datomic.api :as d])
-  (:import [java.util Base64]))
+            [electric-starter-app.data.seed :as seed]
+            [electric-starter-app.eacl :refer [acl]]
+            [electric-starter-app.explorer :as explorer]
+            [electric-starter-app.view-state :as view-state]
+            [electric-starter-app.views :as views]
+            [ring.util.response :as response]
+            [starfederation.datastar.clojure.adapter.ring :as ring-gen]
+            [starfederation.datastar.clojure.api :as d*]))
 
-;; --- Helpers ---
+(declare subject-panel-html
+         server-stat-html
+         resource-panel-html
+         resource-panel-summary-html
+         resource-group-html
+         resource-node-html
+         resource-section-html
+         detail-panel-html)
 
-(defn- now [] (System/nanoTime))
+(defn parse-signals
+  [ring-request]
+  (if-let [raw-signals (or (d*/get-signals ring-request)
+                           (get-in ring-request [:params "datastar"])
+                           (get-in ring-request [:query-params "datastar"]))]
+    (let [signal-text (if (string? raw-signals) raw-signals (slurp raw-signals))]
+      (json/read-str signal-text :key-fn keyword))
+    {}))
 
-(defn- parse-signals [ring-request]
-  (when-let [ds (get-in ring-request [:params "datastar"])]
-    (json/read-str ds :key-fn keyword)))
+(defn- patch-element!
+  [sse selector html patch-mode]
+  (d*/patch-elements! sse html {d*/selector selector
+                                d*/patch-mode patch-mode}))
 
-(defn- decode-cursor [s]
-  (when (and s (seq s))
-    (clojure.edn/read-string (String. (.decode (Base64/getUrlDecoder) ^String s) "UTF-8"))))
+(defn- patch-panel!
+  [sse selector html]
+  (patch-element! sse selector html d*/pm-inner))
 
+(defn- replace-element!
+  [sse selector html]
+  (patch-element! sse selector html d*/pm-outer))
 
-(defn- try-lookup-resources [acl qry]
-  (let [start-time (now)]
-    (try
-      (let [result (eacl/lookup-resources acl qry)]
-        (assoc result :time (- (now) start-time)))
-      (catch Exception ex
-        (log/error ex "try-lookup-resources failed" qry)
-        {:data [] :error (ex-message ex) :cursor nil :time (- (now) start-time)}))))
+(defn- patch-signals!
+  [sse signal-map]
+  (d*/patch-signals! sse (json/write-str signal-map)))
 
-(defn- lookup-users-with-accounts [db acl]
+(defn- patch-signals-locked!
+  [sse signal-map]
+  (d*/lock-sse! sse
+    (patch-signals! sse signal-map)))
+
+(defn- sse-handler
+  ([ring-request selector handler-fn]
+   (sse-handler ring-request selector {} handler-fn))
+  ([ring-request selector {:keys [on-close on-exception]} handler-fn]
+   (ring-gen/->sse-response ring-request
+     {ring-gen/on-open
+      (fn [sse]
+        (d*/with-open-sse sse
+          (try
+            (handler-fn sse ring-request)
+            (catch Exception ex
+              (log/error ex "SSE handler failed" (:uri ring-request))
+              (when selector
+                (patch-panel! sse selector
+                  (views/panel-shell "Error"
+                    [:div.error-block (or (ex-message ex) "Unexpected error.")])))))))
+      ring-gen/on-close
+      (fn [sse & args]
+        (when on-close
+          (apply on-close sse ring-request args)))
+      ring-gen/on-exception
+      (fn [sse ex ctx]
+        (when on-exception
+          (on-exception sse ring-request ex ctx))
+        (ring-gen/default-on-exception sse ex ctx))})))
+
+(defn- resource-type-param
+  [ring-request]
+  (some-> (get-in ring-request [:params "type"]) keyword))
+
+(defn- parse-long-param
+  [ring-request param-name default]
   (try
-    (->> (eacl/read-relationships acl {:subject/type  :user
-                                       :resource/type :account})
-         (map (comp :id :subject))
-         (distinct)
-         (map (fn [obj-id] [:eacl/id obj-id]))
-         (d/pull-many db '[*]))
-    (catch Exception ex
-      (log/error ex "lookup-users-with-accounts failed")
-      [])))
+    (if-let [raw (get-in ring-request [:params param-name])]
+      (Long/parseLong raw)
+      default)
+    (catch Exception _
+      default)))
 
-(defn- count-servers [db]
-  (or (d/q '[:find (count ?server) .
-             :where [?server :server/name]]
-        db) 0))
+(defn- known-resource-type?
+  [resource-type]
+  (contains? (set explorer/resource-types) resource-type))
 
-(defn- hydrate-resources [db data]
-  (->> data
-       (map #(vector :eacl/id (:id %)))
-       (d/pull-many db '[:db/id :eacl/id :server/name])))
+(defn- current-view-id
+  [signals]
+  (or (:viewId signals) "legacy-view"))
 
-;; --- SSE wrapper ---
+(defn- sync-view-context!
+  [signals]
+  (let [view-id     (current-view-id signals)
+        subject-id  (explorer/current-subject-id signals)
+        permission  (explorer/current-permission signals)]
+    (view-state/sync-context! view-id subject-id permission)
+    view-id))
 
-(defn- sse-handler [ring-request handler-fn]
-  (ring-gen/->sse-response ring-request
-    {ring-gen/on-open
-     (fn [sse-gen]
-       (try
-         (handler-fn sse-gen ring-request)
-         (catch Exception ex
-           (log/error ex "SSE handler error")
-           (d*/patch-elements! sse-gen
-             (str "<div><p style='color:red'>Error: " (ex-message ex) "</p></div>"))
-           (d*/close-sse! sse-gen))))}))
+(defn ensure-stream-view!
+  [signals]
+  (let [view-id (current-view-id signals)]
+    (when-not (view-state/view-exists? view-id)
+      (sync-view-context! signals))
+    view-id))
 
-;; --- Streaming count helper ---
+(defn- ensure-view-counts!
+  [db signals resource-types]
+  (let [view-id (sync-view-context! signals)]
+    (view-state/ensure-count-jobs! view-id resource-types (d/basis-t db))
+    view-id))
 
-(defn- stream-count!
-  "Progressively streams a resource count into a span element via SSE.
-   Calls count-resources in batches with increasing limits, sending each
-   intermediate total as a patch-elements! update."
-  [sse-gen count-element-id acl count-query]
-  (try
-    (loop [total 0, cursor nil, limit 1000]
-      (let [qry    (cond-> (assoc count-query :limit limit)
-                     cursor (assoc :cursor cursor))
-            result (eacl/count-resources acl qry)
-            cnt    (:count result)
-            cur    (:cursor result)
-            new-total (+ total cnt)]
-        (d*/patch-elements! sse-gen (views/count-element count-element-id new-total))
-        (if (< cnt limit)
-          new-total
-          (recur new-total cur (min 50000 (long (* limit 1.5)))))))
-    (catch Exception ex
-      (log/error ex "stream-count! failed" count-query))))
+(defn- current-view-count-payloads
+  [view-id]
+  (view-state/current-snapshot-payloads
+    (view-state/ensure-view! view-id)))
 
-;; --- Panel 1: Users (offset pagination) ---
+(defn- subject-panel-handler
+  [ring-request]
+  (sse-handler ring-request "#subject-panel"
+    (fn [sse request]
+      (let [signals (parse-signals request)
+            db      (d/db conn)]
+        (patch-panel! sse "#subject-panel"
+          (views/subject-panel
+            {:current-subject (explorer/current-subject-id signals)
+             :permission      (explorer/current-permission signals)
+             :permissions     (explorer/available-permissions db)
+             :quick-subjects  explorer/quick-subjects
+             :user-page       (explorer/paged-known-users db acl signals)}))))))
 
-(defn- sse-users-handler [ring-request]
-  (sse-handler ring-request
-    (fn [sse-gen request]
-      (let [signals       (parse-signals request)
-            user-id       (or (:userId signals) "user-1")
-            page          (Integer/parseInt (or (get-in request [:params "page"]) "1"))
-            page-size     50
-            db            (d/db conn)
-            all-users     (lookup-users-with-accounts db acl)
-            sorted        (sort-by :db/id all-users)
-            total         (count sorted)
-            offset        (* page-size (dec page))
-            paginated     (->> sorted (drop offset) (take page-size))
-            total-servers (count-servers db)]
-        (log/info "SSE /sse/users: page=" page "total=" total)
-        (d*/patch-elements! sse-gen
-          (views/users-panel paginated page total user-id total-servers))
-        (d*/close-sse! sse-gen)))))
+(defn- subject-panel-html
+  [db signals]
+  (views/subject-panel
+    {:current-subject (explorer/current-subject-id signals)
+     :permission      (explorer/current-permission signals)
+     :permissions     (explorer/available-permissions db)
+     :quick-subjects  explorer/quick-subjects
+     :user-page       (explorer/paged-known-users db acl signals)}))
 
-;; --- Panel 2: User Accounts (cursor pagination) ---
+(defn- server-stat-handler
+  [ring-request]
+  (sse-handler ring-request "#server-stat"
+    (fn [sse _request]
+      (patch-panel! sse "#server-stat" (server-stat-html (d/db conn))))))
 
-(defn- sse-user-accounts-handler [ring-request]
-  (sse-handler ring-request
-    (fn [sse-gen request]
-      (let [signals    (parse-signals request)
-            user-id    (or (:userId signals) "user-1")
-            cursor-str (get-in request [:params "cursor"])
-            cursor     (decode-cursor cursor-str)
-            db         (d/db conn)
-            result     (try-lookup-resources acl
-                         (cond-> {:subject       (->user user-id)
-                                  :permission    :admin
-                                  :resource/type :account
-                                  :limit         50}
-                           cursor (assoc :cursor cursor)))
-            hydrated   (hydrate-resources db (:data result))]
-        (log/info "SSE /sse/user-accounts: user=" user-id "results=" (count hydrated))
-        (d*/patch-elements! sse-gen
-          (views/user-accounts-panel hydrated
-            cursor-str (:cursor result) (:time result)
-            (:accountId signals) user-id
-            "/sse/user-accounts"))
-        ;; Stream total count
-        (stream-count! sse-gen "panel-user-accounts-count" acl
-          {:subject       (->user user-id)
-           :permission    :admin
-           :resource/type :account})
-        (d*/close-sse! sse-gen)))))
+(defn- server-stat-html
+  [db]
+  (let [profile (or (:seed/profile (seed/seed-state db)) seed/default-seed-profile)]
+    (views/server-stat (explorer/total-server-count acl) profile)))
 
-;; --- Panel 3: User Servers (cursor pagination) ---
+(defn- resource-panel-handler
+  [ring-request]
+  (sse-handler ring-request "#resource-panel"
+    (fn [sse request]
+      (let [signals (parse-signals request)
+            db      (d/db conn)
+            view-id (ensure-view-counts! db signals explorer/resource-types)]
+        (d*/lock-sse! sse
+          (patch-signals! sse (current-view-count-payloads view-id))
+          (patch-panel! sse "#resource-panel"
+            (resource-panel-html db signals)))))))
 
-(defn- sse-user-servers-handler [ring-request]
-  (sse-handler ring-request
-    (fn [sse-gen request]
-      (let [signals    (parse-signals request)
-            user-id    (or (:userId signals) "user-1")
-            cursor-str (get-in request [:params "cursor"])
-            cursor     (decode-cursor cursor-str)
-            db         (d/db conn)
-            result     (try-lookup-resources acl
-                         (cond-> {:subject       (->user user-id)
-                                  :permission    :view
-                                  :resource/type :server
-                                  :limit         50}
-                           cursor (assoc :cursor cursor)))
-            hydrated   (hydrate-resources db (:data result))]
-        (log/info "SSE /sse/user-servers: user=" user-id "results=" (count hydrated))
-        (d*/patch-elements! sse-gen
-          (views/user-servers-panel hydrated
-            cursor-str (:cursor result) (:time result)
-            (:serverId signals) user-id
-            "/sse/user-servers"))
-        ;; Stream total count
-        (stream-count! sse-gen "panel-user-servers-count" acl
-          {:subject       (->user user-id)
-           :permission    :view
-           :resource/type :server})
-        (d*/close-sse! sse-gen)))))
+(defn- resource-panel-html
+  [db signals]
+  (views/resource-panel
+    {:groups            (explorer/resource-panel-data db acl signals)
+     :selected-resource (explorer/selected-resource signals)
+     :subject-id        (explorer/current-subject-id signals)
+     :permission        (explorer/current-permission signals)}))
 
-;; --- Panel 4: Account Servers (cursor pagination) ---
+(defn- resource-panel-summary-html
+  [signals]
+  (views/resource-panel-summary
+    {:subject-id (explorer/current-subject-id signals)
+     :permission (explorer/current-permission signals)}))
 
-(defn- sse-account-servers-handler [ring-request]
-  (sse-handler ring-request
-    (fn [sse-gen request]
-      (let [signals    (parse-signals request)
-            account-id (:accountId signals)
-            cursor-str (get-in request [:params "cursor"])
-            cursor     (decode-cursor cursor-str)
-            db         (d/db conn)]
-        (if (or (nil? account-id) (= "" account-id))
-          (do (d*/patch-elements! sse-gen (views/empty-panel "panel-account-servers" "Select an account"))
-              (d*/close-sse! sse-gen))
-          (let [result   (try-lookup-resources acl
-                           (cond-> {:subject       (->account account-id)
-                                    :permission    :view
-                                    :resource/type :server
-                                    :limit         50}
-                             cursor (assoc :cursor cursor)))
-                hydrated (hydrate-resources db (:data result))]
-            (log/info "SSE /sse/account-servers: account=" account-id "results=" (count hydrated))
-            (d*/patch-elements! sse-gen
-              (views/account-servers-panel hydrated
-                cursor-str (:cursor result) (:time result)
-                (:serverId signals) account-id
-                "/sse/account-servers"))
-            ;; Stream total count
-            (stream-count! sse-gen "panel-account-servers-count" acl
-              {:subject       (->account account-id)
-               :permission    :view
-               :resource/type :server})
-            (d*/close-sse! sse-gen)))))))
+(defn- resource-group-html
+  [db signals resource-type]
+  (views/resource-group-fragment
+    (explorer/selected-resource signals)
+    (explorer/group-data db acl signals resource-type)))
 
-;; --- Panel 5: Server Subjects (no pagination) ---
+(defn- resource-node-html
+  [db signals resource-type resource-id depth]
+  (when-let [node (explorer/resource-node-data db acl signals resource-type resource-id depth)]
+    (views/resource-node-fragment
+      (explorer/selected-resource signals)
+      node)))
 
-(defn- sse-server-subjects-handler [ring-request]
-  (sse-handler ring-request
-    (fn [sse-gen request]
-      (let [signals   (parse-signals request)
-            server-id (:serverId signals)
-            user-id   (or (:userId signals) "user-1")]
-        (if (or (nil? server-id) (= "" server-id))
-          (do (d*/patch-elements! sse-gen (views/empty-panel "panel-server-subjects" "Select a server"))
-              (d*/close-sse! sse-gen))
-          (let [subjects (->> (eacl/lookup-subjects acl
-                                {:resource     (->server server-id)
-                                 :permission   :view
-                                 :subject/type :user})
-                              (:data))]
-            (log/info "SSE /sse/server-subjects: server=" server-id "subjects=" (count subjects))
-            (d*/patch-elements! sse-gen
-              (views/server-subjects-panel subjects user-id server-id))
-            (d*/close-sse! sse-gen)))))))
+(defn- resource-section-html
+  [db signals parent-type parent-id resource-type depth]
+  (when-let [section (explorer/resource-section-data db acl signals parent-type parent-id resource-type depth)]
+    (views/resource-section-fragment
+      (explorer/selected-resource signals)
+      section)))
 
-;; --- Router ---
+(defn- resource-group-handler
+  [ring-request]
+  (let [resource-type (resource-type-param ring-request)]
+    (when-not (known-resource-type? resource-type)
+      (throw (ex-info "Unknown resource type for group route."
+               {:resource-type resource-type})))
+    (sse-handler ring-request (views/resource-group-selector resource-type)
+      (fn [sse request]
+        (let [signals (parse-signals request)
+              db      (d/db conn)]
+          (replace-element! sse
+            (views/resource-group-selector resource-type)
+            (resource-group-html db signals resource-type)))))))
 
-(defn handler [ring-request]
+(defn- resource-node-handler
+  [ring-request]
+  (let [resource-type (resource-type-param ring-request)
+        resource-id   (get-in ring-request [:params "id"])
+        depth         (parse-long-param ring-request "depth" 1)]
+    (when-not (known-resource-type? resource-type)
+      (throw (ex-info "Unknown resource type for node route."
+               {:resource-type resource-type})))
+    (let [selector (views/resource-node-selector {:type resource-type :id resource-id})]
+      (sse-handler ring-request selector
+        (fn [sse request]
+          (let [signals (parse-signals request)
+                db      (d/db conn)]
+            (replace-element! sse selector
+              (or (resource-node-html db signals resource-type resource-id depth)
+                  (views/render-html
+                    [:div.resource-node {:id (views/resource-node-dom-id {:type resource-type :id resource-id})}
+                     [:div.error-block "Resource node could not be resolved."]])))))))))
+
+(defn- resource-section-handler
+  [ring-request]
+  (let [parent-type   (some-> (get-in ring-request [:params "parentType"]) keyword)
+        parent-id     (get-in ring-request [:params "parentId"])
+        resource-type (some-> (get-in ring-request [:params "resourceType"]) keyword)
+        depth         (parse-long-param ring-request "depth" 1)]
+    (when-not (and (known-resource-type? parent-type)
+                   (known-resource-type? resource-type))
+      (throw (ex-info "Unknown resource type for section route."
+               {:parent-type parent-type
+                :resource-type resource-type})))
+    (let [section-key (explorer/child-group-key {:type parent-type :id parent-id} resource-type)
+          selector    (views/resource-section-selector section-key)]
+      (sse-handler ring-request selector
+        (fn [sse request]
+          (let [signals (parse-signals request)
+                db      (d/db conn)]
+            (replace-element! sse selector
+              (or (resource-section-html db signals parent-type parent-id resource-type depth)
+                  (views/render-html
+                    [:div.relationship-group {:id (views/resource-section-dom-id section-key)}
+                     [:div.error-block "Resource section could not be resolved."]])))))))))
+
+(defn- detail-handler
+  [ring-request]
+  (sse-handler ring-request "#detail-panel"
+    (fn [sse request]
+      (let [signals (parse-signals request)
+            db      (d/db conn)]
+        (patch-panel! sse "#detail-panel"
+          (detail-panel-html db signals))))))
+
+(defn- detail-panel-html
+  [db signals]
+  (views/detail-panel
+    (assoc (explorer/resource-detail-data db acl signals)
+      :current-subject (explorer/current-subject-id signals))))
+
+(defn- context-handler
+  [ring-request]
+  (sse-handler ring-request nil
+    (fn [sse request]
+      (let [signals (parse-signals request)
+            db      (d/db conn)]
+        (let [view-id (ensure-view-counts! db signals explorer/resource-types)]
+          (patch-signals-locked! sse (current-view-count-payloads view-id)))
+        (patch-panel! sse "#server-stat" (server-stat-html db))
+        (patch-panel! sse "#subject-panel" (subject-panel-html db signals))
+        (patch-panel! sse "#resource-panel" (resource-panel-html db signals))
+        (patch-panel! sse "#detail-panel" (detail-panel-html db signals))))))
+
+(defn- select-context-handler
+  [ring-request]
+  (sse-handler ring-request nil
+    (fn [sse request]
+      (let [signals (parse-signals request)
+            db      (d/db conn)]
+        (let [view-id (ensure-view-counts! db signals explorer/resource-types)]
+        (d*/lock-sse! sse
+          (patch-signals! sse (current-view-count-payloads view-id))
+          (patch-panel! sse "#subject-panel" (subject-panel-html db signals))
+          (replace-element! sse
+            (views/resource-panel-summary-selector)
+            (resource-panel-summary-html signals))
+          (doseq [resource-type explorer/resource-types]
+            (replace-element! sse
+              (views/resource-group-selector resource-type)
+              (resource-group-html db signals resource-type)))
+          (patch-panel! sse "#detail-panel" (detail-panel-html db signals))))))))
+
+(defn- select-resource-handler
+  [ring-request]
+  (sse-handler ring-request nil
+    (fn [sse request]
+      (let [signals (parse-signals request)
+            db      (d/db conn)]
+        (patch-panel! sse "#resource-panel" (resource-panel-html db signals))
+        (patch-panel! sse "#detail-panel" (detail-panel-html db signals))))))
+
+(defn- resource-count-handler
+  [ring-request]
+  (let [resource-type (resource-type-param ring-request)]
+    (when-not (known-resource-type? resource-type)
+      (throw (ex-info "Unknown resource type for count route."
+               {:resource-type resource-type})))
+    (sse-handler ring-request nil
+      (fn [sse request]
+        (let [signals (parse-signals request)
+              view-id (ensure-view-counts! (d/db conn) signals [resource-type])]
+          (patch-signals-locked! sse
+            (view-state/current-count-payload view-id resource-type)))))))
+
+(defn- view-stream-handler
+  [ring-request]
+  (let [closed?   (atom false)
+        stream-epoch (atom nil)
+        signals   (parse-signals ring-request)
+        view-id   (current-view-id signals)
+        cleanup!  (fn []
+                    (when (compare-and-set! closed? false true)
+                      (view-state/unregister-stream! view-id @stream-epoch)))]
+    (sse-handler ring-request nil
+      {:on-close
+       (fn [_sse _request & _args]
+         (cleanup!))
+       :on-exception
+       (fn [_sse _request _ex _ctx]
+         (cleanup!))}
+      (fn [sse request]
+        (let [signals (parse-signals request)
+              view-id (ensure-stream-view! signals)]
+          (reset! stream-epoch (view-state/register-stream! view-id sse))
+          (view-state/ensure-count-jobs! view-id explorer/resource-types (d/basis-t (d/db conn)))
+          (while (and (not @closed?)
+                      (view-state/stream-current? view-id @stream-epoch)
+                      (view-state/view-live? view-id))
+            (Thread/sleep 250))
+          (cleanup!))))))
+
+(defn- view-heartbeat-handler
+  [ring-request]
+  (let [view-id (or (get-in ring-request [:params "viewId"])
+                    (get-in ring-request [:query-params "viewId"]))]
+    (when view-id
+      (view-state/touch-view! view-id))
+    (-> (response/response "")
+        (response/status 204)
+        (response/header "Cache-Control" "no-store"))))
+
+(defn- schema-graph-handler
+  [ring-request]
+  (sse-handler ring-request "#schema-graph-shell"
+    (fn [sse _request]
+      (let [panel-data (explorer/schema-panel-data (d/db conn))]
+        (d*/lock-sse! sse
+          (patch-panel! sse "#schema-graph-shell" (views/schema-graph-panel panel-data))
+          (d*/execute-script! sse
+            (str "window.EaclSchemaGraph.render('schema-graph-canvas', "
+                 (json/write-str (select-keys panel-data [:nodes :links]))
+                 ");")))))))
+
+(defn handler
+  [ring-request]
   (case (:uri ring-request)
-    "/sse/users"           (sse-users-handler ring-request)
-    "/sse/user-accounts"   (sse-user-accounts-handler ring-request)
-    "/sse/user-servers"    (sse-user-servers-handler ring-request)
-    "/sse/account-servers" (sse-account-servers-handler ring-request)
-    "/sse/server-subjects" (sse-server-subjects-handler ring-request)
+    "/sse/subject-panel"    (subject-panel-handler ring-request)
+    "/sse/context"          (context-handler ring-request)
+    "/sse/select-context"   (select-context-handler ring-request)
+    "/sse/view-stream"      (view-stream-handler ring-request)
+    "/view-heartbeat"       (view-heartbeat-handler ring-request)
+    "/sse/server-stat"      (server-stat-handler ring-request)
+    "/sse/resource-panel"   (resource-panel-handler ring-request)
+    "/sse/resource-group"   (resource-group-handler ring-request)
+    "/sse/resource-node"    (resource-node-handler ring-request)
+    "/sse/resource-section" (resource-section-handler ring-request)
+    "/sse/resource-count"   (resource-count-handler ring-request)
+    "/sse/select-resource"  (select-resource-handler ring-request)
+    "/sse/detail"           (detail-handler ring-request)
+    "/sse/schema-graph"     (schema-graph-handler ring-request)
     (-> (response/resource-response "index.html"
           {:root "public/electric_starter_app"})
         (response/content-type "text/html"))))

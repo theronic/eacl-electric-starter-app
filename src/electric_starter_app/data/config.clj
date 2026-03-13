@@ -1,25 +1,26 @@
 (ns electric-starter-app.data.config
-  (:require
-    [datomic.api :as d]
-    [mount.core :as mount :refer [defstate]]))
+  (:require [clojure.string :as str]
+            [datomic.api :as d]
+            [mount.core :refer [defstate]]))
 
-(def datomic-uri "datomic:mem://electric-eacl")
+(def default-datomic-uri "datomic:mem://electric-eacl-v7")
+(def datomic-uri
+  (or (System/getenv "DATOMIC_URI") default-datomic-uri))
 
 (comment
-  (d/delete-database datomic-uri)
-  (mount/stop #'conn)
-  (mount/start #'conn))
+  (d/delete-database datomic-uri))
+
+(defn- in-memory-uri?
+  [uri]
+  (str/starts-with? uri "datomic:mem://"))
 
 (defstate conn
   :start (do
+           (when (in-memory-uri? datomic-uri)
+             (d/delete-database datomic-uri))
            (d/create-database datomic-uri)
            (d/connect datomic-uri))
   :stop (when conn
-          (.release conn)))
-
-(comment
-  datomic-uri
-  (d/q '[:find (count ?server) .
-         :where
-         [?server :server/name]]
-    (d/db conn)))
+          (.release conn)
+          (when (in-memory-uri? datomic-uri)
+            (d/delete-database datomic-uri))))
